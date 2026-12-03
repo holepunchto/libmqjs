@@ -130,6 +130,9 @@ struct js_env_s {
   struct {
     js_uncaught_exception_cb uncaught_exception;
     void *uncaught_exception_data;
+
+    js_stack_emptied_cb stack_emptied;
+    void *stack_emptied_data;
   } callbacks;
 };
 
@@ -335,6 +338,13 @@ js__uncaught_exception(js_env_t *env, JSValue error) {
 }
 
 static void
+js__stack_emptied(js_env_t *env) {
+  if (env->callbacks.stack_emptied == NULL || env->terminating) return;
+
+  env->callbacks.stack_emptied(env, env->callbacks.stack_emptied_data);
+}
+
+static void
 js__on_prepare(uv_prepare_t *handle) {
   // Nothing is queued on the loop's behalf, so there is nothing to run before
   // it blocks.
@@ -526,6 +536,9 @@ js_create_env(uv_loop_t *loop, js_platform_t *platform, const js_env_options_t *
   env->callbacks.uncaught_exception = NULL;
   env->callbacks.uncaught_exception_data = NULL;
 
+  env->callbacks.stack_emptied = NULL;
+  env->callbacks.stack_emptied_data = NULL;
+
   JS_SetContextOpaque(env->context, env);
   JS_SetInterruptHandler(env->context, js__on_interrupt);
 
@@ -600,6 +613,14 @@ js_on_uncaught_exception(js_env_t *env, js_uncaught_exception_cb cb, void *data)
 
 int
 js_on_unhandled_rejection(js_env_t *env, js_unhandled_rejection_cb cb, void *data) {
+  return 0;
+}
+
+int
+js_on_stack_emptied(js_env_t *env, js_stack_emptied_cb cb, void *data) {
+  env->callbacks.stack_emptied = cb;
+  env->callbacks.stack_emptied_data = data;
+
   return 0;
 }
 
@@ -878,10 +899,14 @@ js_run_script(js_env_t *env, const char *file, size_t len, int offset, js_value_
       JSValue error = JS_GetException(env->context);
 
       js__uncaught_exception(env, error);
+
+      js__stack_emptied(env);
     }
 
     return js__error(env);
   }
+
+  if (env->depth == 0) js__stack_emptied(env);
 
   if (result) {
     js_value_t *wrapper = js__create_handle(env, env->scope);
@@ -1355,6 +1380,8 @@ js_wrap(js_env_t *env, js_value_t *object, void *data, js_finalize_cb finalize_c
       JSValue error = JS_GetException(env->context);
 
       js__uncaught_exception(env, error);
+
+      js__stack_emptied(env);
     }
 
     return js__error(env);
@@ -1375,10 +1402,14 @@ js_wrap(js_env_t *env, js_value_t *object, void *data, js_finalize_cb finalize_c
       JSValue error = JS_GetException(env->context);
 
       js__uncaught_exception(env, error);
+
+      js__stack_emptied(env);
     }
 
     return js__error(env);
   }
+
+  if (env->depth == 0) js__stack_emptied(env);
 
   if (result) return js_create_reference(env, object, 0, result);
 
@@ -1400,10 +1431,14 @@ js_unwrap(js_env_t *env, js_value_t *object, void **result) {
       JSValue error = JS_GetException(env->context);
 
       js__uncaught_exception(env, error);
+
+      js__stack_emptied(env);
     }
 
     return js__error(env);
   }
+
+  if (env->depth == 0) js__stack_emptied(env);
 
   js_finalizer_t *finalizer = NULL;
 
@@ -1438,6 +1473,8 @@ js_remove_wrap(js_env_t *env, js_value_t *object, void **result) {
       JSValue error = JS_GetException(env->context);
 
       js__uncaught_exception(env, error);
+
+      js__stack_emptied(env);
     }
 
     return js__error(env);
@@ -1451,6 +1488,8 @@ js_remove_wrap(js_env_t *env, js_value_t *object, void **result) {
 
   if (finalizer == NULL) {
     env->depth--;
+
+    if (env->depth == 0) js__stack_emptied(env);
 
     int err = js_throw_type_error(env, NULL, "Object is not wrapped");
     assert(err == 0);
@@ -1471,10 +1510,14 @@ js_remove_wrap(js_env_t *env, js_value_t *object, void **result) {
       JSValue error = JS_GetException(env->context);
 
       js__uncaught_exception(env, error);
+
+      js__stack_emptied(env);
     }
 
     return js__error(env);
   }
+
+  if (env->depth == 0) js__stack_emptied(env);
 
   return 0;
 }
@@ -1521,6 +1564,8 @@ js_add_finalizer(js_env_t *env, js_value_t *object, void *data, js_finalize_cb f
       JSValue error = JS_GetException(env->context);
 
       js__uncaught_exception(env, error);
+
+      js__stack_emptied(env);
     }
 
     return js__error(env);
@@ -1560,6 +1605,8 @@ js_add_finalizer(js_env_t *env, js_value_t *object, void *data, js_finalize_cb f
         JSValue error = JS_GetException(env->context);
 
         js__uncaught_exception(env, error);
+
+        js__stack_emptied(env);
       }
 
       return js__error(env);
@@ -1581,11 +1628,15 @@ js_add_finalizer(js_env_t *env, js_value_t *object, void *data, js_finalize_cb f
         JSValue error = JS_GetException(env->context);
 
         js__uncaught_exception(env, error);
+
+        js__stack_emptied(env);
       }
 
       return js__error(env);
     }
   }
+
+  if (env->depth == 0) js__stack_emptied(env);
 
   if (result) return js_create_reference(env, object, 0, result);
 
@@ -1625,6 +1676,8 @@ js_add_type_tag(js_env_t *env, js_value_t *object, const js_type_tag_t *tag) {
       JSValue error = JS_GetException(env->context);
 
       js__uncaught_exception(env, error);
+
+      js__stack_emptied(env);
     }
 
     return js__error(env);
@@ -1656,10 +1709,14 @@ js_add_type_tag(js_env_t *env, js_value_t *object, const js_type_tag_t *tag) {
       JSValue error = JS_GetException(env->context);
 
       js__uncaught_exception(env, error);
+
+      js__stack_emptied(env);
     }
 
     return js__error(env);
   }
+
+  if (env->depth == 0) js__stack_emptied(env);
 
   return 0;
 }
@@ -1679,10 +1736,14 @@ js_check_type_tag(js_env_t *env, js_value_t *object, const js_type_tag_t *tag, b
       JSValue error = JS_GetException(env->context);
 
       js__uncaught_exception(env, error);
+
+      js__stack_emptied(env);
     }
 
     return js__error(env);
   }
+
+  if (env->depth == 0) js__stack_emptied(env);
 
   *result = false;
 
@@ -2771,10 +2832,14 @@ js_coerce_to_string(js_env_t *env, js_value_t *value, js_value_t **result) {
       JSValue error = JS_GetException(env->context);
 
       js__uncaught_exception(env, error);
+
+      js__stack_emptied(env);
     }
 
     return js__error(env);
   }
+
+  if (env->depth == 0) js__stack_emptied(env);
 
   js_value_t *wrapper = js__create_handle(env, env->scope);
 
@@ -3835,6 +3900,8 @@ js_get_array_elements(js_env_t *env, js_value_t *array, js_value_t **elements, s
         JSValue error = JS_GetException(env->context);
 
         js__uncaught_exception(env, error);
+
+        js__stack_emptied(env);
       }
 
       return js__error(env);
@@ -3850,6 +3917,8 @@ js_get_array_elements(js_env_t *env, js_value_t *array, js_value_t **elements, s
   }
 
   env->depth--;
+
+  if (env->depth == 0) js__stack_emptied(env);
 
   if (result) *result = written;
 
@@ -3872,6 +3941,8 @@ js_set_array_elements(js_env_t *env, js_value_t *array, js_value_t *const elemen
         JSValue error = JS_GetException(env->context);
 
         js__uncaught_exception(env, error);
+
+        js__stack_emptied(env);
       }
 
       return js__error(env);
@@ -3879,6 +3950,8 @@ js_set_array_elements(js_env_t *env, js_value_t *array, js_value_t *const elemen
   }
 
   env->depth--;
+
+  if (env->depth == 0) js__stack_emptied(env);
 
   return 0;
 }
@@ -4008,10 +4081,14 @@ js_get_named_property(js_env_t *env, js_value_t *object, const char *name, js_va
       JSValue error = JS_GetException(env->context);
 
       js__uncaught_exception(env, error);
+
+      js__stack_emptied(env);
     }
 
     return js__error(env);
   }
+
+  if (env->depth == 0) js__stack_emptied(env);
 
   if (result) {
     js_value_t *wrapper = js__create_handle(env, env->scope);
@@ -4049,10 +4126,14 @@ js_set_named_property(js_env_t *env, js_value_t *object, const char *name, js_va
       JSValue error = JS_GetException(env->context);
 
       js__uncaught_exception(env, error);
+
+      js__stack_emptied(env);
     }
 
     return js__error(env);
   }
+
+  if (env->depth == 0) js__stack_emptied(env);
 
   return 0;
 }
@@ -4082,10 +4163,14 @@ js_get_element(js_env_t *env, js_value_t *object, uint32_t index, js_value_t **r
       JSValue error = JS_GetException(env->context);
 
       js__uncaught_exception(env, error);
+
+      js__stack_emptied(env);
     }
 
     return js__error(env);
   }
+
+  if (env->depth == 0) js__stack_emptied(env);
 
   if (result) {
     js_value_t *wrapper = js__create_handle(env, env->scope);
@@ -4123,10 +4208,14 @@ js_set_element(js_env_t *env, js_value_t *object, uint32_t index, js_value_t *va
       JSValue error = JS_GetException(env->context);
 
       js__uncaught_exception(env, error);
+
+      js__stack_emptied(env);
     }
 
     return js__error(env);
   }
+
+  if (env->depth == 0) js__stack_emptied(env);
 
   return 0;
 }
@@ -4325,10 +4414,14 @@ js_call_function(js_env_t *env, js_value_t *receiver, js_value_t *function, size
       JSValue error = JS_GetException(env->context);
 
       js__uncaught_exception(env, error);
+
+      js__stack_emptied(env);
     }
 
     return js__error(env);
   }
+
+  if (env->depth == 0) js__stack_emptied(env);
 
   if (result) {
     js_value_t *wrapper = js__create_handle(env, env->scope);
@@ -4395,10 +4488,14 @@ js_new_instance(js_env_t *env, js_value_t *constructor, size_t argc, js_value_t 
       JSValue error = JS_GetException(env->context);
 
       js__uncaught_exception(env, error);
+
+      js__stack_emptied(env);
     }
 
     return js__error(env);
   }
+
+  if (env->depth == 0) js__stack_emptied(env);
 
   js_value_t *wrapper = js__create_handle(env, env->scope);
 
